@@ -1,27 +1,132 @@
 
-      - name: Compilar jogo
+name: Grandma Scary Mod - Android APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: Compilar Grandma Scary Mod
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar projeto
+        uses: actions/checkout@v4
+
+      - name: Configurar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar ferramentas
+        run: |
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;27.2.12479018"
+
+      - name: Encontrar arquivos do jogo
         shell: bash
         run: |
-          NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)
+          PROJECT_DIR=""
 
-          CMAKE_FILE=$(find . -type f -name CMakeLists.txt \
-            -not -path './.git/*' -print -quit)
+          while IFS= read -r file; do
+            dir=$(dirname "$file")
 
-          if [ -z "$CMAKE_FILE" ]; then
-            echo "ERRO: CMakeLists.txt não encontrado!"
-            find . -maxdepth 4 -type f
+            if [ -f "$dir/src/main.cpp" ] && \
+               [ -f "$dir/android/AndroidManifest.xml" ] && \
+               [ -d "$dir/assets" ]; then
+              PROJECT_DIR="$dir"
+              break
+            fi
+          done < <(find . -maxdepth 5 \
+            -name CMakeLists.txt \
+            -not -path '*/_deps/*')
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "::error::Arquivos do jogo ou CMakeLists.txt não encontrados."
+            find . -maxdepth 5 -type f
             exit 1
           fi
 
-          CMAKE_DIR=$(dirname "$CMAKE_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Projeto encontrado: $PROJECT_DIR"
 
-          echo "CMake encontrado em: $CMAKE_DIR"
+      - name: Compilar jogo
+        run: |
+          NDK="$ANDROID_HOME/ndk/27.2.12479018"
 
-          cmake -S "$CMAKE_DIR" -B build \
+          cmake -S "$PROJECT_DIR" -B "$PROJECT_DIR/build" \
             -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_static \
             -DPLATFORM=Android \
             -DCMAKE_BUILD_TYPE=Release
 
-          cmake --build build --config Release -j2
+          cmake --build "$PROJECT_DIR/build" \
+            --config Release --parallel 2
+
+          test -f "$PROJECT_DIR/build/libmain.so"
+
+      - name: Montar APK
+        run: |
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          JAR="$ANDROID_HOME/platforms/android-34/android.jar"
+
+          mkdir -p "$PROJECT_DIR/apk/lib/arm64-v8a"
+
+          cp "$PROJECT_DIR/build/libmain.so" \
+            "$PROJECT_DIR/apk/lib/arm64-v8a/"
+
+          "$BT/aapt" package -f \
+            -M "$PROJECT_DIR/android/AndroidManifest.xml" \
+            -A "$PROJECT_DIR/assets" \
+            -I "$JAR" \
+            -F "$PROJECT_DIR/unsigned.apk"
+
+          cd "$PROJECT_DIR/apk"
+          zip -q -r ../unsigned.apk lib
+          cd "$PROJECT_DIR"
+
+          "$BT/zipalign" -f 4 unsigned.apk aligned.apk
+
+      - name: Assinar APK
+        run: |
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+
+          keytool -genkeypair \
+            -keystore grandma.jks \
+            -storepass android \
+            -keypass android \
+            -alias grandma \
+            -keyalg RSA \
+            -validity 10000 \
+            -dname "CN=Grandma Scary Mod"
+
+          "$BT/apksigner" sign \
+            --ks grandma.jks \
+            --ks-pass pass:android \
+            --out GrandmaScaryMod.apk \
+            aligned.apk
+
+          "$BT/apksigner" verify GrandmaScaryMod.apk
+
+        working-directory: ${{ env.PROJECT_DIR }}
+
+      - name: Publicar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Grandma-Scary-Mod-APK
+          path: ${{ env.PROJECT_DIR }}/GrandmaScaryMod.apk
+          if-no-files-found: error
+          retention-days: 14
