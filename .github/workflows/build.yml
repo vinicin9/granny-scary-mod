@@ -1,236 +1,75 @@
-name: Gerar APK
+
+name: Gerar Grandma Scary Mod APK
+
 on:
   push:
   workflow_dispatch:
+
 jobs:
   apk:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Criar o codigo C++
+      - name: Baixar projeto
+        uses: actions/checkout@v4
+
+      - name: Configurar Android NDK
         run: |
-          mkdir -p "$(dirname 'src/main.cpp')"
-          cat > 'src/main.cpp' <<'FIM_ARQ'
-          #include "raylib.h"
-          #include "raymath.h"
-          #include <vector>
-          #include <cmath>
-          #include <algorithm>
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/ndk"
 
-          static const int W=19,H=15;
-          static const float C=2.0f;
-          static char grid[H][W];
-          enum {LANTERNA,PILHAS,FUSIVEL,ALICATE,CHAVE};
-          static const char* NOME[]={"Lanterna","Pilhas","Fusivel","Alicate","Chave"};
-          struct Item{int type;Vector3 pos;bool on;float fall;};
-          struct Cell{int x,z;};
+      - name: Compilar jogo
+        run: |
+          NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)
 
-          static const char* VS="#version 100\nattribute vec3 vertexPosition;attribute vec3 vertexNormal;uniform mat4 mvp;uniform mat4 matModel;varying vec3 p;varying vec3 n;"
-          "void main(){p=(matModel*vec4(vertexPosition,1.0)).xyz;n=normalize(mat3(matModel[0].xyz,matModel[1].xyz,matModel[2].xyz)*vertexNormal);gl_Position=mvp*vec4(vertexPosition,1.0);}";
-          static const char* FS="#version 100\nprecision mediump float;varying vec3 p;varying vec3 n;uniform sampler2D texture0;uniform vec4 colDiffuse;uniform vec3 eye;uniform vec3 dir;uniform float torch;"
-          "void main(){vec3 a=abs(n);vec2 uv=a.y>0.5?p.xz:(a.x>0.5?p.zy:p.xy);vec3 c=texture2D(texture0,uv*0.5).rgb*colDiffuse.rgb;vec3 v=p-eye;float d=length(v);vec3 l=v/max(d,0.001);"
-          "float cone=smoothstep(0.80,0.95,dot(l,dir))*torch;float face=max(dot(n,-l),0.0);float light=0.22+0.12*a.x+0.35*face/(1.0+d*d*0.12)+cone*(0.25+face)*2.2/(1.0+d*d*0.05);"
-          "gl_FragColor=vec4(c*light*exp(-d*0.09),1.0);}";
+          cmake -S . -B build \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DPLATFORM=Android \
+            -DCMAKE_BUILD_TYPE=Release
 
-          static Mesh cube,cyl,ball;
-          static Material mat;
-          static Texture2D texWall,texFloor,texWood,white;
+          cmake --build build --config Release -j2
 
-          static void part(Mesh m,Texture2D t,Color col,Vector3 size,Vector3 at,Vector3 rot,Matrix parent){
-              mat.maps[MATERIAL_MAP_DIFFUSE].texture=t;mat.maps[MATERIAL_MAP_DIFFUSE].color=col;
-              Matrix x=MatrixMultiply(MatrixScale(size.x,size.y,size.z),MatrixRotateXYZ(rot));
-              x=MatrixMultiply(x,MatrixTranslate(at.x,at.y,at.z));
-              DrawMesh(m,mat,MatrixMultiply(x,parent));
-          }
-          static void block(Texture2D t,Color c,Vector3 size,Vector3 at){part(cube,t,c,size,at,{0,0,0},MatrixIdentity());}
-          static void rod(Color c,float r,float len,Vector3 at,Vector3 rot,Matrix m){
-              Matrix x=MatrixMultiply(MatrixTranslate(0,-0.5f,0),MatrixScale(r,len,r));
-              x=MatrixMultiply(MatrixMultiply(x,MatrixRotateXYZ(rot)),MatrixTranslate(at.x,at.y,at.z));
-              mat.maps[MATERIAL_MAP_DIFFUSE].texture=white;mat.maps[MATERIAL_MAP_DIFFUSE].color=c;DrawMesh(cyl,mat,MatrixMultiply(x,m));
-          }
-          static void orb(Color c,float r,Vector3 at,Matrix m){part(ball,white,c,{r,r,r},at,{0,0,0},m);}
+      - name: Montar APK
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          JAR="$ANDROID_HOME/platforms/android-34/android.jar"
 
-          static void model(int type,Matrix m){
-              Color steel={160,165,175,255},dark={35,35,40,255},gold={215,170,60,255},red={170,30,25,255};
-              Vector3 side={0,0,PI/2};
-              if(type==LANTERNA){rod(dark,0.035f,0.24f,{-0.02f,0,0},side,m);rod(steel,0.055f,0.07f,{0.13f,0,0},side,m);rod({255,240,180,255},0.045f,0.01f,{0.17f,0,0},side,m);orb(red,0.014f,{0,0.036f,0},m);}
-              else if(type==PILHAS){for(float z:{-0.033f,0.033f}){rod({40,120,60,255},0.03f,0.15f,{0,0,z},side,m);rod(gold,0.031f,0.035f,{0.06f,0,z},side,m);}}
-              else if(type==FUSIVEL){rod({200,220,215,255},0.05f,0.18f,{0,0,0},side,m);for(float x:{-0.11f,0.11f}){rod(steel,0.062f,0.05f,{x,0,0},side,m);orb(steel,0.03f,{x*1.25f,0,0},m);}}
-              else if(type==ALICATE){for(float s:{-1.0f,1.0f}){rod(red,0.022f,0.2f,{-0.1f,0.04f*s,0},{0,0,PI/2+0.22f*s},m);rod(steel,0.015f,0.17f,{0.08f,0.022f*s,0},{0,0,PI/2-0.2f*s},m);}orb(dark,0.028f,{0,0,0},m);}
-              else {for(int i=0;i<12;i++){float a=i*PI/6;orb(gold,0.019f,{-0.13f+cosf(a)*0.055f,sinf(a)*0.055f,0},m);}rod(gold,0.017f,0.24f,{0.04f,0,0},side,m);for(float x:{0.11f,0.15f})rod(gold,0.012f,0.07f,{x,-0.035f,0},{0,0,0},m);}
-          }
+          mkdir -p apk/lib/arm64-v8a
 
-          static bool solid(int x,int z){return x<0||z<0||x>=W||z>=H||grid[z][x]=='#';}
-          static Vector3 pos(Cell c){return {c.x*C,0,c.z*C};}
-          static Cell cellOf(Vector3 p){return {(int)lroundf(p.x/C),(int)lroundf(p.z/C)};}
+          cp build/libmain.so apk/lib/arm64-v8a/
 
-          // labirinto: escava corredores e abre alguns atalhos para criar rotas de fuga
-          static void carve(int x,int z){
-              grid[z][x]='.';int d[4][2]={{2,0},{-2,0},{0,2},{0,-2}};
-              for(int i=3;i>0;i--){int j=GetRandomValue(0,i);std::swap(d[i][0],d[j][0]);std::swap(d[i][1],d[j][1]);}
-              for(auto&k:d){int nx=x+k[0],nz=z+k[1];if(nx>0&&nz>0&&nx<W-1&&nz<H-1&&grid[nz][nx]=='#'){grid[z+k[1]/2][x+k[0]/2]='.';carve(nx,nz);}}
-          }
-          static void build(){
-              for(auto&r:grid)for(char&c:r)c='#';
-              carve(1,1);
-              for(int i=0;i<22;i++){int x=GetRandomValue(1,W-2),z=GetRandomValue(1,H-2);if((x+z)%2==1)grid[z][x]='.';}
-          }
-          // primeiro passo do caminho mais curto (busca em largura)
-          static Cell step(Cell from,Cell to){
-              int prev[H*W];std::fill(prev,prev+H*W,-1);std::vector<int>q={to.z*W+to.x};prev[q[0]]=q[0];
-              for(size_t i=0;i<q.size();i++){int x=q[i]%W,z=q[i]/W;if(x==from.x&&z==from.z)return {prev[q[i]]%W,prev[q[i]]/W};
-                  int d[4][2]={{1,0},{-1,0},{0,1},{0,-1}};for(auto&k:d){int nx=x+k[0],nz=z+k[1];if(!solid(nx,nz)&&prev[nz*W+nx]<0){prev[nz*W+nx]=q[i];q.push_back(nz*W+nx);}}}
-              return from;
-          }
-          static bool sees(Vector3 a,Vector3 b){
-              float d=Vector2Distance({a.x,a.z},{b.x,b.z});
-              for(float t=0;t<d;t+=0.25f){Vector3 p=Vector3Lerp(a,b,t/d);Cell c=cellOf(p);if(solid(c.x,c.z))return false;}
-              return d<13;
-          }
-          static void move(Vector3&p,float dx,float dz){
-              const float r=0.4f;
-              auto hit=[&](float x,float z){for(float ox:{-r,r})for(float oz:{-r,r}){Cell c=cellOf({x+ox,0,z+oz});if(solid(c.x,c.z))return true;}return false;};
-              if(!hit(p.x+dx,p.z))p.x+=dx;
-              if(!hit(p.x,p.z+dz))p.z+=dz;
-          }
+          "$BT/aapt" package -f \
+            -M android/AndroidManifest.xml \
+            -A assets \
+            -I "$JAR" \
+            -F unsigned.apk
 
-          int main(){
-              SetConfigFlags(FLAG_MSAA_4X_HINT);InitWindow(0,0,"Grandma Scary Mod");InitAudioDevice();SetTargetFPS(60);SetExitKey(KEY_NULL);
-              Shader sh=LoadShaderFromMemory(VS,FS);
-              int uEye=GetShaderLocation(sh,"eye"),uDir=GetShaderLocation(sh,"dir"),uTorch=GetShaderLocation(sh,"torch");
-              cube=GenMeshCube(1,1,1);cyl=GenMeshCylinder(1,1,24);ball=GenMeshSphere(1,16,24);mat=LoadMaterialDefault();mat.shader=sh;
-              Image wi=GenImageColor(4,4,WHITE);white=LoadTextureFromImage(wi);UnloadImage(wi);
-              auto tex=[](const char*f){Texture2D t=LoadTexture(f);GenTextureMipmaps(&t);SetTextureFilter(t,TEXTURE_FILTER_TRILINEAR);SetTextureWrap(t,TEXTURE_WRAP_REPEAT);return t;};
-              texWall=tex("parede.jpg");texFloor=tex("piso.jpg");texWood=tex("madeira.jpg");
-              Texture2D handL=LoadTexture("mao_e.png"),handR=LoadTexture("mao_d.png"),icPause=LoadTexture("ic_config.png"),icStand=LoadTexture("ic_corpo.png"),icCrouch=LoadTexture("ic_agachado.png"),icUse=LoadTexture("ic_mao.png");
-              Sound sStep=LoadSound("passo.wav"),sScream=LoadSound("grito.wav"),sHeart=LoadSound("coracao.wav"),sPick=LoadSound("pegar.wav"),sFall=LoadSound("cair.wav"),sDoor=LoadSound("porta.wav");
-              Music menu=LoadMusicStream("menu.wav"),chase=LoadMusicStream("perseguicao.wav");
+          cd apk
+          zip -q -r ../unsigned.apk lib
+          cd ..
 
-              enum {MENU,LOADING,PLAY,PAUSE,END} state=MENU;
-              Vector3 me{},gran{};Cell start={1,1},goal={1,1},exitCell={W-1,H-2},next={1,1},hideAt[3];
-              std::vector<Item>items;
-              float yaw=0,pitch=0,battery=100,timer=0,card=0,bob=0,seen=0,beat=0,reach=0,msgT=0;
-              int day=1,held=-1,moveId=-1,lookId=-1;bool torch=false,hasTorch=false,crouch=false,hidden=false,power=false,cut=false,won=false;
-              Vector2 moveFrom{},lookLast{},stick{};std::vector<int>before;const char*msg="";
-              auto say=[&](const char*m){msg=m;msgT=3;};
-              auto respawn=[&](){me=pos(start);yaw=0;pitch=0;crouch=hidden=false;gran=pos({W-2,H-2});next=goal=cellOf(gran);seen=0;card=2;};
-              auto newGame=[&](){
-                  build();day=1;held=-1;torch=hasTorch=power=cut=won=false;battery=100;items.clear();
-                  std::vector<Cell>freeC;for(int z=1;z<H-1;z++)for(int x=1;x<W-1;x++)if(grid[z][x]=='.'&&x+z>6)freeC.push_back({x,z});
-                  auto take=[&](){int i=GetRandomValue(0,(int)freeC.size()-1);Cell c=freeC[i];freeC.erase(freeC.begin()+i);return c;};
-                  items.push_back({LANTERNA,Vector3Add(pos(start),{0.5f,0.75f,0.5f}),true,0});
-                  for(int t:{PILHAS,PILHAS,FUSIVEL,ALICATE,CHAVE}){Vector3 p=pos(take());p.y=0.75f;items.push_back({t,p,true,0});}
-                  for(auto&h:hideAt)h=take();
-                  respawn();
-              };
-              auto drop=[&](){if(held<0||hidden)return;Vector3 p=me;p.y=0.75f;items.push_back({held,p,true,0.01f});held=-1;PlaySound(sFall);goal=cellOf(me);};
+          "$BT/zipalign" -f 4 unsigned.apk aligned.apk
 
-              while(!WindowShouldClose()){
-                  float dt=std::min(GetFrameTime(),0.05f),W2=(float)GetScreenWidth(),H2=(float)GetScreenHeight(),s=H2/720.0f;
-                  UpdateMusicStream(menu);UpdateMusicStream(chase);
-                  std::vector<Vector2>taps;std::vector<int>now;
-                  Rectangle bUse={W2-180*s,240*s,110*s,120*s},bCrouch={30*s,120*s,90*s,120*s},bPause={30*s,25*s,80*s,80*s},bDrop={W2-150*s,H2-270*s,110*s,110*s},bRun={W2-150*s,H2-145*s,110*s,110*s},bTorch={W2-150*s,110*s,110*s,100*s};
-                  Vector2 joy={140*s,H2-165*s};bool run=false;
-                  int n=GetTouchPointCount();bool moveOn=false,lookOn=false;Vector2 look{};
-                  for(int i=0;i<n;i++){
-                      int id=GetTouchPointId(i);Vector2 p=GetTouchPosition(i);now.push_back(id);
-                      bool fresh=std::find(before.begin(),before.end(),id)==before.end();
-                      if(fresh)taps.push_back(p);
-                      if(CheckCollisionPointRec(p,bRun)){run=true;continue;}
-                      if(fresh&&state==PLAY&&!CheckCollisionPointRec(p,bUse)&&!CheckCollisionPointRec(p,bCrouch)&&!CheckCollisionPointRec(p,bPause)&&!CheckCollisionPointRec(p,bDrop)&&!CheckCollisionPointRec(p,bTorch)){
-                          if(p.x<W2/2){moveId=id;moveFrom=Vector2Distance(p,joy)<150*s?joy:p;}else{lookId=id;lookLast=p;}
-                      }
-                      if(id==moveId){moveOn=true;stick=Vector2ClampValue(Vector2Scale(Vector2Subtract(p,moveFrom),1/(80*s)),0,1);}
-                      if(id==lookId){lookOn=true;look=Vector2Subtract(p,lookLast);lookLast=p;}
-                  }
-                  before=now;if(!moveOn){moveId=-1;stick={0,0};}if(!lookOn)lookId=-1;
-                  auto tapped=[&](Rectangle r){for(auto&p:taps)if(CheckCollisionPointRec(p,r))return true;return false;};
+          keytool -genkeypair \
+            -keystore debug.jks \
+            -storepass android \
+            -keypass android \
+            -alias grandma \
+            -keyalg RSA \
+            -validity 10000 \
+            -dname "CN=GrandmaScaryMod"
 
-                  int target=-1,spot=-1;bool atExit=false;
-                  Vector3 fwd={sinf(yaw)*cosf(pitch),sinf(pitch),cosf(yaw)*cosf(pitch)};
-                  Vector3 eye={me.x,hidden?0.9f:(crouch?0.95f:1.6f),me.z};
-                  if(!hidden){
-                      for(int i=0;i<(int)items.size();i++){if(!items[i].on)continue;Vector3 v=Vector3Subtract(items[i].pos,eye);if(Vector3Length(v)<2.3f&&Vector3DotProduct(Vector3Normalize(v),fwd)>0.88f&&sees(me,items[i].pos))target=i;}
-                      for(int i=0;i<3;i++)if(Vector3Distance(me,pos(hideAt[i]))<1.2f)spot=i;
-                      atExit=Vector3Distance(me,pos(exitCell))<2.3f;
-                  }
-                  bool canUse=hidden||target>=0||spot>=0||atExit||(held==PILHAS&&hasTorch);
+          "$BT/apksigner" sign \
+            --ks debug.jks \
+            --ks-pass pass:android \
+            --out GrandmaScaryMod.apk \
+            aligned.apk
 
-                  if(state==PLAY){
-                      card-=dt;msgT-=dt;reach=std::max(0.0f,reach-dt*3);
-                      yaw-=look.x*0.005f/s;pitch=Clamp(pitch-look.y*0.004f/s,-1.2f,1.2f);
-                      if(tapped(bPause)||IsKeyPressed(KEY_BACK))state=PAUSE;
-                      if(tapped(bCrouch)&&!hidden)crouch=!crouch;
-                      if(tapped(bTorch)&&hasTorch&&battery>0)torch=!torch;
-                      if(tapped(bDrop))drop();
-                      if(canUse&&tapped(bUse)){
-                          reach=1;
-                          if(hidden){hidden=false;}
-                          else if(target>=0){int t=items[target].type;items[target].on=false;PlaySound(sPick);
-                              if(t==LANTERNA){hasTorch=torch=true;}else{if(held>=0){Vector3 p=items[target].pos;items.push_back({held,p,true,0.01f});}held=t;}say(NOME[t]);}
-                          else if(held==PILHAS&&hasTorch){held=-1;battery=100;torch=true;PlaySound(sPick);}
-                          else if(spot>=0){hidden=true;me=pos(hideAt[spot]);PlaySound(sDoor);}
-                          else if(atExit){
-                              if(!power){if(held==FUSIVEL){power=true;held=-1;PlaySound(sPick);say("Energia ligada. Corte a corrente.");}else say("Sem energia: traga o fusivel.");}
-                              else if(!cut){if(held==ALICATE){cut=true;held=-1;PlaySound(sFall);say("Corrente cortada. Falta a chave.");}else say("Ha uma corrente: traga o alicate.");}
-                              else if(held==CHAVE){won=true;state=END;PlaySound(sDoor);}else say("Trancada: traga a chave.");
-                          }
-                      }
-                      if(!hidden){
-                          float sp=(crouch?1.4f:(run?4.2f:2.6f))*dt;
-                          float mx=-stick.x*cosf(yaw)-stick.y*sinf(yaw),mz=stick.x*sinf(yaw)-stick.y*cosf(yaw);
-                          move(me,mx*sp,mz*sp);
-                          if(Vector2Length(stick)>0.2f){float old=sinf(bob);bob+=dt*sp/dt*3;if(old>0&&sinf(bob)<=0){SetSoundVolume(sStep,crouch?0.15f:(run?1.0f:0.5f));PlaySound(sStep);if(run&&!crouch)goal=cellOf(me);}}
-                      }
-                      if(torch){battery-=dt*0.35f;if(battery<=0){battery=0;torch=false;say("Bateria acabou.");}}
-                      for(auto&it:items)if(it.on&&it.fall>0){it.fall+=dt*4;it.pos.y=std::max(0.08f,it.pos.y-it.fall*dt);}
-                      // vilã
-                      bool see=!hidden&&sees(gran,me)&&(!crouch||Vector3Distance(gran,me)<6);
-                      if(see){if(seen<=0)PlaySound(sScream);seen=4;goal=cellOf(me);}else seen-=dt;
-                      Vector3 aim=pos(next);
-                      if(see&&Vector3Distance(gran,me)<2.0f)aim=me;
-                      Vector3 d=Vector3Subtract(aim,gran);float len=Vector3Length(d),speed=(seen>0?3.1f:1.4f)+day*0.08f;
-                      if(len<0.08f){Cell here=cellOf(gran);while((here.x==goal.x&&here.z==goal.z)||solid(goal.x,goal.z))goal={GetRandomValue(1,W-2),GetRandomValue(1,H-2)};next=step(here,goal);}
-                      else gran=Vector3Add(gran,Vector3Scale(d,std::min(1.0f,speed*dt/len)));
-                      if(seen>0){beat-=dt;if(beat<=0){PlaySound(sHeart);beat=0.65f;}if(!IsMusicStreamPlaying(chase))PlayMusicStream(chase);}else StopMusicStream(chase);
-                      if(!hidden&&Vector3Distance(gran,me)<0.8f){PlaySound(sScream);if(held>=0)drop();day++;StopMusicStream(chase);if(day>5)state=END;else respawn();}
-                  }
-
-                  float on=torch?1.0f:0.0f;Vector3 dir=fwd;
-                  SetShaderValue(sh,uEye,&eye,SHADER_UNIFORM_VEC3);SetShaderValue(sh,uDir,&dir,SHADER_UNIFORM_VEC3);SetShaderValue(sh,uTorch,&on,SHADER_UNIFORM_FLOAT);
-                  BeginDrawing();ClearBackground(BLACK);
-                  bool world=state==PLAY||state==PAUSE;
-                  if(world){
-                      Camera3D cam={eye,Vector3Add(eye,fwd),{0,1,0},70,CAMERA_PERSPECTIVE};
-                      BeginMode3D(cam);
-                      block(texFloor,WHITE,{W*C,0.2f,H*C},{(W-1)*C/2,-0.1f,(H-1)*C/2});
-                      block(texWood,{110,100,95,255},{W*C,0.2f,H*C},{(W-1)*C/2,3.1f,(H-1)*C/2});
-                      for(int z=0;z<H;z++)for(int x=0;x<W;x++)if(grid[z][x]=='#'&&Vector3Distance(pos({x,z}),me)<24){
-                          block(texWall,{235,225,205,255},{C,3,C},{x*C,1.5f,z*C});block(texWood,{190,150,120,255},{C+0.06f,0.9f,C+0.06f},{x*C,0.45f,z*C});}
-                      Vector3 e=pos(exitCell);block(texWood,{255,80,70,255},{C+0.1f,2.6f,C+0.1f},{e.x,1.3f,e.z});
-                      for(int i=0;i<3;i++){Vector3 p=pos(hideAt[i]);if(!hidden){for(float x:{-0.75f,0.75f})block(texWood,WHITE,{0.1f,2.2f,0.6f},{p.x+x,1.1f,p.z});block(texWood,WHITE,{1.6f,0.15f,0.7f},{p.x,2.25f,p.z});}}
-                      for(auto&it:items)if(it.on){if(it.fall==0)block(texWood,{220,180,140,255},{0.6f,0.68f,0.6f},{it.pos.x,0.34f,it.pos.z});model(it.type,MatrixTranslate(it.pos.x,it.pos.y,it.pos.z));}
-                      // vovó
-                      float a=atan2f(me.x-gran.x,me.z-gran.z),t=(float)GetTime(),sw=sinf(t*(seen>0?10:5));
-                      Matrix g=MatrixMultiply(MatrixRotateY(a),MatrixTranslate(gran.x,0,gran.z));
-                      Color skin={150,155,135,255},dress={75,45,55,255};
-                      for(int i=0;i<7;i++)rod(dress,0.42f-i*0.035f,0.17f,{0,0.5f+i*0.15f,i*0.015f},{0,0,0},g);
-                      for(float x:{-1.0f,1.0f}){rod(skin,0.06f,0.55f,{x*0.15f,0.27f,sw*x*0.15f},{-sw*x*0.4f,0,0},g);
-                          rod(skin,0.05f,0.75f,{x*0.34f,1.25f,seen>0?0.4f:0.05f},{seen>0?PI/2:sw*x*0.3f,0,0},g);
-                          orb({15,5,5,255},0.045f,{x*0.07f,1.75f,0.28f},g);orb({255,60,40,255},0.016f,{x*0.07f,1.75f,0.32f},g);}
-                      orb(skin,0.2f,{0,1.72f,0.12f},g);orb({185,185,190,255},0.21f,{0,1.8f,0.06f},g);orb({185,185,190,255},0.11f,{0,1.98f,-0.06f},g);orb({40,5,5,255},0.05f,{0,1.63f,0.29f},g);
-                      // itens nas mãos
-                      Matrix inv=MatrixInvert(GetCameraMatrix(cam));float hh=0.5f*tanf(35*DEG2RAD);
-                      auto hand=[&](int type,float sx,float sy,Vector3 rot){Matrix m=MatrixMultiply(MatrixMultiply(MatrixScale(0.65f,0.65f,0.65f),MatrixRotateXYZ(rot)),MatrixTranslate((sx-360*W2/H2)/360*hh,(360-sy)/360*hh,-0.5f));model(type,MatrixMultiply(m,inv));};
-                      if(!hidden){if(hasTorch)hand(LANTERNA,W2/s/2-200,500,{0.15f,PI/2-0.2f,0});if(held>=0)hand(held,W2/s/2+240,510,{0.1f,0.9f,0.25f});}
-                      EndMode3D();
-                      if(!hidden){
-                          float k=H2/941.0f,bx=Vector2Length(stick)>0.2f?sinf(bob*0.5f)*14:0,by=sinf(t*1.7f)*5+(Vector2Length(stick)>0.2f?fabsf(cosf(bob*0.5f))*14:0);
-                          Color tint=torch?WHITE:Color{190,190,195,255};
-                          auto draw=[&](Texture2D h,float x,float y,float ox,float oy,float rot){Rectangle src={0,0,(float)h.width,(float)h.height},dst={W2/2+(x-836+ox+h.width/2)*k,(y+oy+h.height)*k,h.width*k,h.height*k};DrawTexturePro(h,src,dst,{dst.width/2,dst.height},rot,tint);};
-                          draw(handL,145,524,bx,by+14,sinf(t*1.3f)*0.6f);draw(handR,1068,516,bx*0.8f-reach*140,by+14-reach*80,-sinf(t*1.1f)*0.6f-reach*8);
-                      }else{DrawRectangle(0,0,(int)W2,(int)(H2*0.28f),BLACK);DrawRectangle(0,(int)(H2*0.72f),(int)W2,(int)(H2*0.28f)+1,BLACK);}
-                  }
-                  auto text=[&](const char*tx,float y,float size,Color c){int sz=(int)(size*s);DrawText(tx,(int)(W2-MeasureText(tx,sz))/2,(int)(y*s),sz,c);};
-                  auto button=[&](float y,const char*tx){Rectangle r={W2/2-220*s,y*s,440*s,90*s};DrawRectangleRounded(r,0.3f,8,{60,15,15,230});text(tx,y+25,40,RAYWHITE);return tapped(r);};
-                  auto icon=[&](Texture2D t,Rectangle r){float k=std::min(r.width/t.width,r.height/t.height);DrawTextureEx(t,{r.x,r.y},0,k,Fade(WHITE,0.9f));};
-                  auto circle=[&](Rectangle r,const char*tx){Vector2 c={r.x+r.width/2,r.y+r.height/2};D
+      - name: Disponibilizar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Grandma-Scary-Mod
+          path: GrandmaScaryMod.apk
+          if-no-files-found: error
