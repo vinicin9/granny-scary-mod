@@ -1,8 +1,10 @@
 
-name: Grandma Scary Mod - Android APK
+name: Grandma Scary Mod - Gerar APK Instalável
 
 on:
   push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -10,14 +12,14 @@ permissions:
 
 jobs:
   apk:
-    name: Compilar Grandma Scary Mod
+    name: Construir APK Android
     runs-on: ubuntu-latest
 
     steps:
-      - name: Baixar projeto
+      - name: Baixar repositório
         uses: actions/checkout@v4
 
-      - name: Configurar Java
+      - name: Configurar Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -26,107 +28,66 @@ jobs:
       - name: Configurar Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Instalar ferramentas
-        run: |
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
-            "ndk;27.2.12479018"
-
-      - name: Encontrar arquivos do jogo
+      - name: Extrair ZIP do jogo
         shell: bash
         run: |
-          PROJECT_DIR=""
+          mkdir -p extracted
 
-          while IFS= read -r file; do
-            dir=$(dirname "$file")
+          ZIP=$(find . -maxdepth 2 -type f \
+            -iname '*.zip' -print -quit)
 
-            if [ -f "$dir/src/main.cpp" ] && \
-               [ -f "$dir/android/AndroidManifest.xml" ] && \
-               [ -d "$dir/assets" ]; then
-              PROJECT_DIR="$dir"
-              break
-            fi
-          done < <(find . -maxdepth 5 \
-            -name CMakeLists.txt \
-            -not -path '*/_deps/*')
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "::error::Arquivos do jogo ou CMakeLists.txt não encontrados."
-            find . -maxdepth 5 -type f
+          if [ -z "$ZIP" ]; then
+            echo "::error::Nenhum ZIP encontrado no repositório."
             exit 1
           fi
 
+          echo "Extraindo: $ZIP"
+          unzip -q "$ZIP" -d extracted
+
+      - name: Localizar projeto Android
+        shell: bash
+        run: |
+          GRADLEW=$(find extracted -type f \
+            -name gradlew -print -quit)
+
+          if [ -z "$GRADLEW" ]; then
+            echo "::error::O ZIP não contém gradlew."
+            find extracted -maxdepth 5 -type f
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$GRADLEW")
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Projeto encontrado: $PROJECT_DIR"
 
-      - name: Compilar jogo
+          chmod +x "$GRADLEW"
+
+      - name: Compilar APK instalável
+        shell: bash
         run: |
-          NDK="$ANDROID_HOME/ndk/27.2.12479018"
-
-          cmake -S "$PROJECT_DIR" -B "$PROJECT_DIR/build" \
-            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a \
-            -DANDROID_PLATFORM=android-24 \
-            -DANDROID_STL=c++_static \
-            -DPLATFORM=Android \
-            -DCMAKE_BUILD_TYPE=Release
-
-          cmake --build "$PROJECT_DIR/build" \
-            --config Release --parallel 2
-
-          test -f "$PROJECT_DIR/build/libmain.so"
-
-      - name: Montar APK
-        run: |
-          BT="$ANDROID_HOME/build-tools/34.0.0"
-          JAR="$ANDROID_HOME/platforms/android-34/android.jar"
-
-          mkdir -p "$PROJECT_DIR/apk/lib/arm64-v8a"
-
-          cp "$PROJECT_DIR/build/libmain.so" \
-            "$PROJECT_DIR/apk/lib/arm64-v8a/"
-
-          "$BT/aapt" package -f \
-            -M "$PROJECT_DIR/android/AndroidManifest.xml" \
-            -A "$PROJECT_DIR/assets" \
-            -I "$JAR" \
-            -F "$PROJECT_DIR/unsigned.apk"
-
-          cd "$PROJECT_DIR/apk"
-          zip -q -r ../unsigned.apk lib
           cd "$PROJECT_DIR"
+          ./gradlew assembleDebug --no-daemon
 
-          "$BT/zipalign" -f 4 unsigned.apk aligned.apk
-
-      - name: Assinar APK
+      - name: Verificar APK
+        shell: bash
         run: |
-          BT="$ANDROID_HOME/build-tools/34.0.0"
+          APK=$(find "$PROJECT_DIR" -type f \
+            -path '*/build/outputs/apk/*/*.apk' \
+            -print -quit)
 
-          keytool -genkeypair \
-            -keystore grandma.jks \
-            -storepass android \
-            -keypass android \
-            -alias grandma \
-            -keyalg RSA \
-            -validity 10000 \
-            -dname "CN=Grandma Scary Mod"
+          if [ -z "$APK" ]; then
+            echo "::error::APK não foi gerado."
+            exit 1
+          fi
 
-          "$BT/apksigner" sign \
-            --ks grandma.jks \
-            --ks-pass pass:android \
-            --out GrandmaScaryMod.apk \
-            aligned.apk
+          mkdir -p "$GITHUB_WORKSPACE/final-apk"
+          cp "$APK" \
+            "$GITHUB_WORKSPACE/final-apk/GrandmaScaryMod.apk"
 
-          "$BT/apksigner" verify GrandmaScaryMod.apk
-
-        working-directory: ${{ env.PROJECT_DIR }}
-
-      - name: Publicar APK
+      - name: Disponibilizar APK para download
         uses: actions/upload-artifact@v4
         with:
-          name: Grandma-Scary-Mod-APK
-          path: ${{ env.PROJECT_DIR }}/GrandmaScaryMod.apk
+          name: Grandma-Scary-Mod-APK-Instalavel
+          path: final-apk/GrandmaScaryMod.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
