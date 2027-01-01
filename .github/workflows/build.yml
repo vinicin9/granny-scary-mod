@@ -1,27 +1,480 @@
 name: Gerar APK
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
 jobs:
   apk:
     runs-on: ubuntu-latest
-    container: barichello/godot-ci:4.3
     steps:
-      - uses: actions/checkout@v4
-      - name: Extrair o jogo
+      - name: Criar project.godot
         run: |
-          for f in *; do
-            if unzip -l "$f" 2>/dev/null | grep -q project.godot; then unzip -o "$f" -d game; fi
-          done
-          test -f game/project.godot
-      - name: Exportar APK
-        env:
-          HOME: /root
+          mkdir -p "$(dirname 'jogo/project.godot')"
+          cat > 'jogo/project.godot' <<'FIM_ARQ'
+          config_version=5
+          [application]
+          config/name="Grandma Scary Mod"
+          config/version="1.8"
+          run/main_scene="res://scenes/main.tscn"
+          config/features=PackedStringArray("4.3")
+          config/icon="res://icon.svg"
+          [display]
+          window/size/viewport_width=1280
+          window/size/viewport_height=720
+          window/stretch/mode="canvas_items"
+          window/stretch/aspect="expand"
+          window/handheld/orientation=4
+          [rendering]
+          renderer/rendering_method="gl_compatibility"
+          renderer/rendering_method.mobile="gl_compatibility"
+          textures/vram_compression/import_etc2_astc=true
+          FIM_ARQ
+      - name: Criar export_presets.cfg
         run: |
-          cd game
-          printf '%s\n' '[preset.0]' 'name="Android"' 'platform="Android"' 'runnable=true' 'export_filter="all_resources"' 'export_path="jogo.apk"' '[preset.0.options]' 'architectures/arm64-v8a=true' 'package/unique_name="com.exemplo.vizinha"' 'package/signed=true' > export_presets.cfg
-          godot --headless --import
-          godot --headless --export-debug "Android" ../jogo.apk
-          test -f ../jogo.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vizinha-apk
-          path: jogo.apk
+          mkdir -p "$(dirname 'jogo/export_presets.cfg')"
+          cat > 'jogo/export_presets.cfg' <<'FIM_ARQ'
+          [preset.0]
+          name="Android"
+          platform="Android"
+          runnable=true
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path=""
+
+          [preset.0.options]
+          gradle_build/use_gradle_build=false
+          architectures/armeabi-v7a=true
+          architectures/arm64-v8a=true
+          package/unique_name="com.vinicin9.grandmascarymod"
+          package/name="Grandma Scary Mod"
+          permissions/vibrate=true
+          FIM_ARQ
+      - name: Criar icon.svg
+        run: |
+          mkdir -p "$(dirname 'jogo/icon.svg')"
+          cat > 'jogo/icon.svg' <<'FIM_ARQ'
+          <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#120c0c"/><path d="M80 256q20-80 50-90l-6-80h20l4 80q35 15 50 90z" fill="#4a1d28"/><ellipse cx="136" cy="70" rx="42" ry="52" fill="#bdb3a4"/><circle cx="120" cy="62" r="9" fill="#ffe24a"/><circle cx="153" cy="62" r="9" fill="#ffe24a"/><ellipse cx="136" cy="100" rx="13" ry="18" fill="#000"/></svg>
+          FIM_ARQ
+      - name: Criar scenes/main.tscn
+        run: |
+          mkdir -p "$(dirname 'jogo/scenes/main.tscn')"
+          cat > 'jogo/scenes/main.tscn' <<'FIM_ARQ'
+          [gd_scene load_steps=2 format=3]
+          [ext_resource type="Script" path="res://scripts/main.gd" id="1"]
+          [node name="Main" type="Node3D"]
+          script = ExtResource("1")
+          FIM_ARQ
+      - name: Criar scripts/main.gd
+        run: |
+          mkdir -p "$(dirname 'jogo/scripts/main.gd')"
+          cat > 'jogo/scripts/main.gd' <<'FIM_ARQ'
+          extends Node3D
+          const Player := preload("res://scripts/player.gd")
+          const Monster := preload("res://scripts/monster.gd")
+          const C := 2.0
+          # # parede, D porta, L trancada, H pregada, X saida, W armario, s sofa, b cama, k pia, t mesa, v vaso, g banheira, e estante, f geladeira
+          var MAP: Array = []
+          var spots: Array[Vector2i] = []
+          var grid := AStarGrid2D.new()
+          var free: Array[Vector2i] = []
+          var doors: Array[Node3D] = []
+          var world: Node3D
+          var player
+          var monster
+          var ui := CanvasLayer.new()
+          var panel: VBoxContainer
+          var dim := ColorRect.new()
+          var info := Label.new()
+          var prompt := Label.new()
+          var held := ""
+          var held_node: Node3D
+          var keys_found := {}
+          var gun_loaded := false
+          var chain_cut := false
+          var hud
+          var has_torch := false
+          var torch_node: Node3D
+          var battery := 100.0
+          var candles: Array[OmniLight3D] = []
+          var button_size := 1.0
+          var opacity := 1.0
+          var show_hands := true
+          var vibrate := true
+          var music_on := true
+          var traps_on := true
+          var dark_mode := false
+          var legacy := false
+          var max_days := 5
+          var environment: Environment
+          var tint := ColorRect.new()
+          var loading_screen := false
+          var day := 1
+          var fov := 75
+          var quality := 1
+          var textures := {}
+          var mats := {}
+          var batch := {}
+          var traps: Array[Node3D] = []
+          var prints: Array[Node3D] = []
+          var ammo := 0
+          var power := false
+          var level := 2
+          const LEVELS := ["Treino", "Fácil", "Normal", "Difícil", "Extremo"]
+          var volume := 100
+          var brightness := 1
+          var show_fps := false
+          var chase := AudioStreamPlayer.new()
+          var was_crouching := false
+          var fps := 60
+          var fainting := false
+          var fade := ColorRect.new()
+          var heart := AudioStreamPlayer.new()
+          var heart_time := 0.0
+          var playing := false
+          var sens := 1.0
+          var touches := {}
+          var buttons := {}
+          var grain := NoiseTexture2D.new()
+          var sound := AudioStreamPlayer.new()
+          var music := AudioStreamPlayer.new()
+
+          func pos(c: Vector2i) -> Vector3:
+          	return Vector3(c.x * C, 0, c.y * C)
+
+          func cell(p: Vector3) -> Vector2i:
+          	return Vector2i(roundi(p.x / C), roundi(p.z / C))
+
+          func box(size: Vector3, at: Vector3, color: Color, solid := true, stretch := Vector3.ONE) -> Node3D:
+          	var n: Node3D = StaticBody3D.new() if solid else Node3D.new()
+          	var mi := MeshInstance3D.new()
+          	mi.mesh = Modelos.rounded_box(size)
+          	mi.material_override = material(color, stretch)
+          	n.add_child(mi)
+          	if solid:
+          		var cs := CollisionShape3D.new()
+          		var sh := BoxShape3D.new()
+          		sh.size = size
+          		cs.shape = sh
+          		n.add_child(cs)
+          	n.position = at
+          	world.add_child(n)
+          	return n
+
+          func usable(n: Node3D, hint: String, action: Callable) -> void:
+          	n.set_meta("hint", hint)
+          	n.set_meta("use", action)
+
+          func _ready() -> void:
+          	process_mode = PROCESS_MODE_ALWAYS
+          	grain.noise = FastNoiseLite.new()
+          	var ramp := Gradient.new()
+          	ramp.set_color(0, Color(0.55, 0.55, 0.55))
+          	grain.color_ramp = ramp
+          	var env := WorldEnvironment.new()
+          	env.environment = Environment.new()
+          	env.environment.background_mode = Environment.BG_COLOR
+          	env.environment.background_color = Color.BLACK
+          	env.environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+          	env.environment.ambient_light_color = Color(0.3, 0.32, 0.42)
+          	env.environment.fog_enabled = true
+          	env.environment.fog_light_color = Color(0.02, 0.02, 0.03)
+          	env.environment.fog_density = 0.07
+          	environment = env.environment
+          	environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+          	add_child(env)
+          	add_child(sound)
+          	heart.stream = Sfx.fx("batida")
+          	add_child(heart)
+          	chase.stream = looped("res://assets/perseguicao.wav")
+          	chase.volume_db = -3
+          	add_child(chase)
+          	music.stream = looped("res://assets/menu.wav")
+          	music.volume_db = -14
+          	add_child(music)
+          	music.play()
+          	add_child(ui)
+          	hud = preload("res://scripts/hud.gd").new()
+          	hud.game = self
+          	ui.add_child(hud)
+          	hud.hide()
+          	tint.color = Color(0.35, 0.22, 0.05, 0.14)
+          	tint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+          	tint.set_anchors_preset(Control.PRESET_FULL_RECT)
+          	tint.hide()
+          	ui.add_child(tint)
+          	fade.color = Color(0, 0, 0, 0)
+          	fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+          	fade.set_anchors_preset(Control.PRESET_FULL_RECT)
+          	ui.add_child(fade)
+          	dim.color = Color(0.04, 0, 0, 0.9)
+          	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+          	ui.add_child(dim)
+          	info.position = Vector2(30, 20)
+          	ui.add_child(info)
+          	prompt.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+          	prompt.position.y -= 140
+          	prompt.grow_horizontal = Control.GROW_DIRECTION_BOTH
+          	ui.add_child(prompt)
+          	panel = VBoxContainer.new()
+          	panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+          	panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+          	panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+          	panel.add_theme_constant_override("separation", 4)
+          	ui.add_child(panel)
+          	for k in ["passo", "porta", "grito", "batida", "queda", "trap", "tiro", "pano", "pega"]:
+          		Sfx.fx(k)
+          	main_menu()
+
+          func show_menu(title: String, options: Array) -> void:
+          	chase.stop()
+          	if player and is_instance_valid(player):
+          		player.move = Vector2.ZERO
+          		player.running = false
+          	playing = false
+          	touches.clear()
+          	get_tree().paused = true
+          	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+          	for c in panel.get_children():
+          		panel.remove_child(c)
+          		c.queue_free()
+          	var l := Label.new()
+          	l.text = title
+          	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+          	l.add_theme_font_size_override("font_size", 40)
+          	l.add_theme_color_override("font_color", Color(0.85, 0.1, 0.08))
+          	panel.add_child(l)
+          	var list := GridContainer.new()
+          	list.columns = 2 if options.size() > 6 else 1
+          	panel.add_child(list)
+          	for o in options:
+          		var b := Button.new()
+          		b.text = o[0]
+          		b.custom_minimum_size = Vector2(420, 56)
+          		b.pressed.connect(o[1])
+          		list.add_child(b)
+          	dim.show()
+          	panel.show()
+          	panel.modulate.a = 0.0
+          	create_tween().tween_property(panel, "modulate:a", 1.0, 0.4)
+          	hud.hide()
+          	tint.hide()
+
+          func main_menu() -> void:
+          	chase.stop()
+          	if music_on and not music.playing:
+          		music.play()
+          	show_menu("GRANDMA SCARY MOD", [["JOGAR", loading], ["OPÇÕES DA PARTIDA", game_options], ["Dificuldade: " + LEVELS[level], func():
+          		level = (level + 1) % 5
+          		main_menu()], ["CONFIGURAÇÕES", settings], ["SAIR", get_tree().quit]])
+
+          func settings() -> void:
+          	show_menu("CONFIGURAÇÕES", [["Sensibilidade: %.1f" % sens, func():
+          		sens = 0.5 if sens >= 2.0 else sens + 0.5
+          		settings()], ["Som: " + ("desligado" if AudioServer.is_bus_mute(0) else "ligado"), func():
+          		AudioServer.set_bus_mute(0, not AudioServer.is_bus_mute(0))
+          		settings()], ["Campo de visão (FOV): %d" % fov, func():
+          		fov = 60 if fov >= 100 else fov + 5
+          		settings()], ["Qualidade: " + ["baixa", "média", "alta"][quality], func():
+          		quality = (quality + 1) % 3
+          		settings()], ["FPS máximo: %d" % fps, func():
+          		fps = {30: 60, 60: 90, 90: 120, 120: 30}[fps]
+          		settings()], ["Volume: %d%%" % volume, func():
+          		volume = 25 if volume >= 100 else volume + 25
+          		AudioServer.set_bus_volume_db(0, linear_to_db(volume / 100.0))
+          		settings()], ["Brilho: " + ["escuro", "normal", "claro"][brightness], func():
+          		brightness = (brightness + 1) % 3
+          		settings()], ["Música: " + yes(music_on), func():
+          		music_on = not music_on
+          		if music_on:
+          			music.play()
+          		else:
+          			music.stop()
+          		settings()], ["Tamanho dos botões: %d%%" % roundi(button_size * 100), func():
+          		button_size = 0.8 if button_size >= 1.2 else button_size + 0.2
+          		settings()], ["Opacidade dos botões: %d%%" % roundi(opacity * 100), func():
+          		opacity = 0.4 if opacity >= 1.0 else opacity + 0.2
+          		settings()], ["Mãos visíveis: " + yes(show_hands), func():
+          		show_hands = not show_hands
+          		settings()], ["Vibração: " + yes(vibrate), func():
+          		vibrate = not vibrate
+          		settings()], ["Visual: " + ("Legacy" if legacy else "Moderno"), func():
+          		legacy = not legacy
+          		settings()], ["Mostrar FPS: " + ("sim" if show_fps else "não"), func():
+          		show_fps = not show_fps
+          		settings()], ["VOLTAR", main_menu]])
+
+          func yes(v: bool) -> String:
+          	return "sim" if v else "não"
+
+          func game_options() -> void:
+          	show_menu("OPÇÕES DA PARTIDA", [["Dias: %d" % max_days, func():
+          		max_days = {5: 3, 3: 1, 1: 5}[max_days]
+          		game_options()], ["Armadilhas: " + yes(traps_on), func():
+          		traps_on = not traps_on
+          		game_options()], ["Escuridão (só lanterna): " + yes(dark_mode), func():
+          		dark_mode = not dark_mode
+          		game_options()], ["VOLTAR", main_menu]])
+
+          func loading() -> void:
+          	if loading_screen:
+          		return
+          	loading_screen = true
+          	show_menu("CARREGANDO...", [])
+          	var bar := ProgressBar.new()
+          	bar.custom_minimum_size = Vector2(620, 28)
+          	panel.add_child(bar)
+          	var tip := Label.new()
+          	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+          	tip.text = "Dica: " + ["Ela escuta quem corre.", "Soltar um item faz barulho.", "Você só carrega um item por vez.", "A arma muda de lugar a cada partida."].pick_random()
+          	panel.add_child(tip)
+          	var tw := create_tween()
+          	tw.tween_property(bar, "value", 60.0, 1.0)
+          	tw.tween_property(bar, "value", 100.0, 1.2)
+          	tw.tween_callback(func():
+          		loading_screen = false
+          		start_game())
+
+          func looped(path: String) -> AudioStreamWAV:
+          	var s: AudioStreamWAV = load(path)
+          	s.loop_mode = AudioStreamWAV.LOOP_FORWARD
+          	s.loop_end = int(s.get_length() * s.mix_rate)
+          	return s
+
+          func apply_video() -> void:
+          	Engine.max_fps = fps
+          	get_viewport().scaling_3d_scale = [0.75, 1.0, 1.0][quality]
+          	get_viewport().msaa_3d = [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X][quality]
+          	environment.fog_density = 0.11 if legacy else 0.055
+          	if world:
+          		player.cam.fov = fov
+          		environment.ambient_light_energy = 0.15 if dark_mode else [0.6, 1.0, 1.8][brightness]
+          		for l in world.find_children("*", "OmniLight3D", false, false):
+          			l.visible = not dark_mode and (quality > 0 or l.position.z == 16.0)
+
+          func resume() -> void:
+          	playing = true
+          	get_tree().paused = false
+          	dim.hide()
+          	panel.hide()
+          	player.sens = sens
+          	apply_video()
+          	hud.show()
+          	hud.layout()
+          	tint.visible = legacy
+          	if not DisplayServer.is_touchscreen_available():
+          		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+          func pause() -> void:
+          	show_menu("PAUSA", [["CONTINUAR", resume], ["MENU", main_menu]])
+
+          func carve(g: Array, c: Vector2i) -> void:
+          	g[c.y][c.x] = "."
+          	var dirs := [Vector2i(2, 0), Vector2i(-2, 0), Vector2i(0, 2), Vector2i(0, -2)]
+          	dirs.shuffle()
+          	for d in dirs:
+          		var n: Vector2i = c + d
+          		if n.x > 0 and n.y > 0 and n.x < 22 and n.y < 16 and g[n.y][n.x] == "#":
+          			g[c.y + d.y / 2][c.x + d.x / 2] = "."
+          			carve(g, n)
+
+          func make_maze() -> void:
+          	var g: Array = []
+          	for z in 17:
+          		var row: Array = []
+          		row.resize(23)
+          		row.fill("#")
+          		g.append(row)
+          	carve(g, Vector2i.ONE)
+          	for i in 20:
+          		var x := randi_range(1, 21)
+          		var z := randi_range(1, 15)
+          		if (x + z) % 2 == 1:
+          			g[z][x] = "."
+          	var used := [Vector2i(1, 1), Vector2i(3, 1), Vector2i(21, 5), Vector2i(21, 7), Vector2i(21, 15)]
+          	var cells: Array[Vector2i] = []
+          	for z in range(1, 16, 2):
+          		for x in range(1, 22, 2):
+          			if not Vector2i(x, z) in used:
+          				cells.append(Vector2i(x, z))
+          	cells.shuffle()
+          	spots.clear()
+          	var wardrobes := 0
+          	for c in cells:
+          		var walls := 0
+          		for d in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+          			if g[c.y + d.y][c.x + d.x] == "#":
+          				walls += 1
+          		if walls == 3 and wardrobes < 5:
+          			g[c.y][c.x] = "W"
+          			wardrobes += 1
+          		else:
+          			spots.append(c)
+          	g[1][1] = "P"
+          	g[7][22] = "X"
+          	MAP.clear()
+          	for row in g:
+          		MAP.append("".join(PackedStringArray(row)))
+
+          func start_game() -> void:
+          	if world:
+          		remove_child(world)
+          		world.queue_free()
+          	world = Node3D.new()
+          	world.process_mode = PROCESS_MODE_PAUSABLE
+          	add_child(world)
+          	doors.clear()
+          	free.clear()
+          	held = ""
+          	held_node = null
+          	keys_found.clear()
+          	gun_loaded = false
+          	chain_cut = false
+          	has_torch = false
+          	torch_node = null
+          	battery = 100.0
+          	candles.clear()
+          	day = 1
+          	fainting = false
+          	fade.color.a = 0.0
+          	make_maze()
+          	var w: int = MAP[0].length()
+          	grid.region = Rect2i(0, 0, w, MAP.size())
+          	grid.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_NEVER
+          	grid.update()
+          	batch.clear()
+          	traps.clear()
+          	prints.clear()
+          	ammo = 0
+          	power = false
+          	var mid := Vector3((w - 1) * C / 2, 0, (MAP.size() - 1) * C / 2)
+          	box(Vector3(w * C, 0.2, MAP.size() * C), mid + Vector3(0, -0.1, 0), Color(0.36, 0.23, 0.13), true, Vector3(0.15, 1, 2.5))
+          	box(Vector3(w * C, 0.2, MAP.size() * C), mid + Vector3(0, 3.5, 0), Color(0.15, 0.13, 0.12))
+          	var start := Vector2i.ONE
+          	var spawn := Vector2i(21, 15)
+          	for z in MAP.size():
+          		for x in w:
+          			var ch: String = MAP[z][x]
+          			var id := Vector2i(x, z)
+          			var at := pos(id)
+          			if ch == "#":
+          				var body := StaticBody3D.new()
+          				var cs := CollisionShape3D.new()
+          				var sh := BoxShape3D.new()
+          				sh.size = Vector3(C, 3.4, C)
+          				cs.shape = sh
+          				body.add_child(cs)
+          				body.position = at + Vector3(0, 1.7, 0)
+          				world.add_child(body)
+          				for w_part in [[Vector3(C, 3.4, C), 1.7, Color(0.45, 0.4, 0.31), Vector3(1.6, 0.25, 1.6)], [Vector3(C + 0.06, 0.25, C + 0.06), 0.12, Color(0.18, 0.1, 0.05), Vector3.ONE], [Vector3(C + 0.06, 0.12, C + 0.06), 1.05, Color(0.2, 0.12, 0.06), Vector3.ONE]]:
+          					var key := [w_part[0], w_part[2], w_part[3]]
+          					if not batch.has(key):
+          						batch[key] = []
+          					batch[key].append(at + Vector3(0, w_part[1], 0))
+          				if (z == 0 or z == MAP.size() - 1) and x % 3 == 2 and not (z == 0 and x < 6):
+          					box(Vector3(1.0, 0.9, 0.05), at + Vector3(0, 1.8, 1.01 if z == 0 else -1.01), Color(0.1, 0.16, 0.3), false)
+          			elif ch in ["D", "L", "H"]:
+          				var side: bool = MAP[z][x - 1] != "#"
+          				var d := box(Vector3(0.12, 3.0, C) if side else Vector3(C, 3.0, 0.12), at + Vector3(0, 1.5, 0), Color(0.35, 0.18, 0.08))
+          				usable(d, "Abrir / fechar porta", toggle.bind(d))
+          				d.set_meta("at", d.position)
+          				var hinge := No
